@@ -25,6 +25,9 @@ input.addEventListener('change',()=>{
  pending=null;button.textContent='チェックする';
  statusLine.textContent='';list.replaceChildren();
 });
+function rejectInput(message){
+ pending=null;input.value='';button.textContent='チェックする';statusLine.textContent=message;
+}
 function finish(message){
  pending=null;button.textContent='新しくチェックする';statusLine.textContent=message;
 }
@@ -35,7 +38,8 @@ function pause(message){
 document.querySelector('form').addEventListener('submit',async ev=>{
  ev.preventDefault();list.replaceChildren();
  const file=input.files[0]; if(!file) return;
- if(file.size>256000){statusLine.textContent='サイズ上限を超えています'; return;}
+ if(file.size===0) return rejectInput('ファイルが空です。データの入ったJSONファイルを選び直してください。');
+ if(file.size>256000) return rejectInput('サイズ上限を超えています。256,000バイト以下のJSONファイルを選び直してください。');
  statusLine.textContent='チェック中…';button.disabled=true;input.disabled=true;
  try{
   if(pending?.file!==file) pending={file,key:crypto.randomUUID()};
@@ -44,11 +48,16 @@ document.querySelector('form').addEventListener('submit',async ev=>{
    const headers={'Content-Type':'application/json','Idempotency-Key':pending.key};
    for(let attempt=0;attempt<2;attempt++){
     const r=await fetch('/api/jobs',{method:'POST',headers,body:file});
-    const job=await r.json();
-    if(r.ok && job.id){pending.id=job.id;break;}
+    // A size rejection can arrive without a JSON body.
+    if(r.status===413) return rejectInput('ファイルサイズが範囲外です。1〜256,000バイトのJSONファイルを選び直してください。');
+    if([400,411,415,422].includes(r.status)){
+     return rejectInput('送信内容に問題があります。JSONファイルを確認して選び直してください。');
+    }
     if(r.status===409){
      statusLine.textContent='送信内容が前回と異なります。ファイルを選び直してください。';return;
     }
+    const job=await r.json();
+    if(r.ok && job.id){pending.id=job.id;break;}
     if(r.status!==503 || job.error!=='UPLOAD_UNCERTAIN') throw Error();
     if(attempt===1){
      statusLine.textContent='受付を確認できません。同じファイルのまま再試行してください。ジョブ ID：'+job.id;return;

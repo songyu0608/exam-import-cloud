@@ -96,17 +96,29 @@ class RetryHTTP(unittest.TestCase):
             self.assertEqual(request(server, data=None, path="/api/jobs/" + old)[0], 404)
 
 
+def run_ui(server, script):
+    with urlopen(server.url + "/", timeout=5) as page:
+        if page.read() != (ROOT / "app/index.html").read_bytes():
+            raise AssertionError("Local server did not return the expected UI")
+    subprocess.run(["node", f"tests/{script}", str(server.server_port)],
+                   cwd=ROOT, timeout=20, check=True)
+
+
 if __name__ == "__main__":
-    # Optional Node integration test. Python discovery above needs only the standard library.
+    # Python discovery above needs only the standard library.
+    if sys.argv[1:] == ["--resume"]:
+        with demo(losses=0) as server:
+            run_ui(server, "ui_resume.cjs")
+        sys.exit(0)
+
     with demo() as server:
         if sys.argv[1:] == ["--browser"]:
             print(server.url, flush=True)
             input("サンプルを 1 回送信し、結果が表示されたら Enter を押してください。")
         elif len(sys.argv) == 1:
-            subprocess.run(["node", "tests/ui_contract.cjs", str(server.server_port)],
-                           cwd=ROOT, timeout=20, check=True)
+            run_ui(server, "ui_contract.cjs")
         else:
-            raise SystemExit("Usage: python -m tests.test_retry_http [--browser]")
+            raise SystemExit("Usage: python -m tests.test_retry_http [--browser | --resume]")
         if len(server.attempts) != 2:
             raise AssertionError("Expected exactly two POST requests from one submission")
         first, retry = server.attempts
