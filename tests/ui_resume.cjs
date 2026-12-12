@@ -1,5 +1,5 @@
-// Run against local.py. Only the first polling window is interrupted.
-// Both the POST and the final GET use the real local server.
+// Resume tests use local HTTP except during the first polling window.
+// Input rejection tests can supply a POST response instead.
 const {readFileSync}=require('node:fs');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
@@ -7,7 +7,9 @@ const vm=require('node:vm');
 const crypto=require('node:crypto');
 const script=readFileSync('app/index.html','utf8').split('<script>')[1].split('</script>')[0];
 const sample=new Blob([readFileSync('samples/errors.json')]);
-const base='http://127.0.0.1:8765';
+const port=Number(process.argv[2] || 8765);
+assert(Number.isInteger(port) && port > 0 && port <= 65535);
+const base='http://127.0.0.1:'+port;
 
 function setup(fault){
   let submit,change,interrupted=true;
@@ -20,10 +22,12 @@ function setup(fault){
   };
   async function request(path,options){
     if(options.method==='POST'){
+      const post={key:options.headers['Idempotency-Key']};
+      posts.push(post);
+      if(fault instanceof Response) return fault.clone();
       const response=await fetch(base+path,options);
       assert.equal(response.status,202);
-      const {id}=await response.clone().json();
-      posts.push({id,key:options.headers['Idempotency-Key']});
+      post.id=(await response.clone().json()).id;
       return response;
     }
     const id=path.split('/').at(-1);
@@ -44,8 +48,54 @@ function setup(fault){
     posts,gets,controls,results,
     click:()=>submit({preventDefault(){}}),
     reconnect(){interrupted=false},
-    select(){controls.input.files=[new Blob([sample])];change()}
+    select(file=new Blob([sample])){controls.input.files=[file];change()}
   };
+}
+
+for(const [size,reason] of [[0,/空/],[256001,/256,000バイト以下/]]){
+  test(size+' bytes: show input guidance without uploading',async()=>{
+    const ui=setup();
+    ui.select(new Blob([new Uint8Array(size)]));
+    await ui.click();
+    assert.equal(ui.posts.length,0);
+    assert.equal(ui.gets.length,0);
+    assert.match(ui.controls['#status'].textContent,reason);
+    assert.doesNotMatch(ui.controls['#status'].textContent,/再試行/);
+    assert.equal(ui.controls.input.value,'');
+    assert.equal(ui.controls.button.disabled,false);
+  });
+}
+
+test('exactly 256000 bytes can be submitted',async()=>{
+  const ui=setup();
+  ui.select(new Blob([sample,' '.repeat(256000-sample.size)]));
+  await ui.click();
+  assert.equal(ui.posts.length,1);
+  assert.equal(ui.controls['#status'].textContent,'4問を確認 / エラー 3件');
+});
+
+for(const [response,reason] of [
+  [Response.json({error:'INVALID_BODY'},{status:400}),/送信内容/],
+  [Response.json({error:'LENGTH_REQUIRED'},{status:411}),/送信内容/],
+  [Response.json({error:'FILE_SIZE'},{status:413}),/256,000バイト/],
+  [new Response('Payload Too Large',{status:413}),/256,000バイト/],
+  [new Response(null,{status:415}),/送信内容/],
+  [new Response(null,{status:422}),/送信内容/],
+  [Response.json({error:'IDEMPOTENCY_CONFLICT'},{status:409}),/前回と異なります/]
+]){
+  test('POST '+response.status+' ('+(response.headers.get('content-type') || 'empty')+'): reselect without retry',async()=>{
+    const ui=setup(response);
+    await ui.click();
+    assert.equal(ui.posts.length,1);
+    assert.equal(ui.gets.length,0);
+    const message=ui.controls['#status'].textContent;
+    assert.match(message,reason);
+    assert.match(message,/選び直して/);
+    assert.doesNotMatch(message,/再試行/);
+    if(response.status!==409) assert.equal(ui.controls.input.value,'');
+    assert.equal(ui.controls.input.disabled,false);
+    assert.equal(ui.controls.button.disabled,false);
+  });
 }
 
 for(const fault of ['offline','queued']){
