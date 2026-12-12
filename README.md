@@ -1,5 +1,7 @@
 # Exam Import Cloud
 
+> Validate quiz-bank JSON with retry-safe submission and resumable result retrieval.
+
 問題集を公開する前に、JSON ファイルをアップロードして **何問目のどこを直すか** を確認するツールです。ID の重複や正解の指定ミスを一覧にします。既存の問題バンクには接続せず、同梱のサンプルには架空の問題だけを使っています。
 
 **同じキーで再試行しても、ジョブは 1 件です。** 初回受付から 24 時間、同じ `Idempotency-Key` と同じ入力には元の ID を返します。[再試行の設計と境界条件](docs/retries.md)
@@ -95,7 +97,7 @@ python -m unittest discover -s tests -v
 | [ローカル再送](tests/test_retry_http.py) | Chromium で 503 後の自動再送と、連続 503 後の手動再送を確認しました。モックをつないだテスト用 HTTP 経路でも保存前後の障害から同じ ID で復旧しました。 |
 | [結果取得の再開](tests/ui_resume.cjs) | サーバー起動中に別の端末で `node tests/ui_resume.cjs` を実行。GET の通信断・30 回の待機後に POST 1 回で同じ ID の結果を取得すること、404 後の新規受付、ファイル再選択を確認しました。初回の照会だけをテスト側で制御し、送信と再開後の取得には実際のローカル HTTP を使います。 |
 | UI | サーバー起動中に別の端末で `node tests/ui_contract.cjs` を実行。Node.js 24.24.0 で通過。別途、ヘッドレス Chromium 158 の幅 880 px と 390 px でダウンロードからエラー 3 件の表示まで確認しました。 |
-| 構成・CI | `cfn-lint template.yaml` は 1.63.0 で通過。[GitHub Actions の定義](.github/workflows/check.yml) は Python テストと lint が対象です。Actions 上では未実行です。 |
+| 構成・CI | [GitHub Actions](.github/workflows/check.yml) は Python 3.12 の単体テスト、Node.js 24 を使った HTTP 503 の同一キー再試行と入力検証・GET だけでの結果再開、`cfn-lint` を実行します。いずれも [#2 マージ後の `main` 実行](https://github.com/songyu0608/exam-import-cloud/actions/runs/48993098035)で成功しました。AWS へのデプロイは行っていません。 |
 | 未検証 | 独立した SAM 変換・ビルド、AWS 上の署名認証、S3 から SQS への配信、DynamoDB の条件判定、DLQ とアラームの動作は未確認です。 |
 
 モックはアプリが受け取るイベントや AWS への呼び出しを模擬します。S3 の条件付き保存には `IfNoneMatch` 対応の SDK が必要です。ローカルでは botocore 1.44.23 のパラメーター定義と照合しました。実際の権限やサービス間連携を検証するには、費用と権限を確認した隔離環境で、署名の有無による受付の違い、通知の重複、障害からの復旧を別途確認する必要があります。
