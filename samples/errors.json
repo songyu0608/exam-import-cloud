@@ -1,0 +1,39 @@
+{
+  "questions": [
+    {
+      "id": "demo-1",
+      "prompt": "赤と青を混ぜると？",
+      "choices": [
+        "紫",
+        "緑"
+      ],
+      "answer": 1
+    },
+    {
+      "id": "demo-1",
+      "prompt": "2 + 3 は？",
+      "choices": [
+        "5",
+        "6"
+      ],
+      "answer": 1
+    },
+    {
+      "id": "demo-3",
+      "prompt": "東京はどの国にありますか？",
+      "choices": [
+        "日本",
+        "韓国"
+      ]
+    },
+    {
+      "id": "demo-4",
+      "prompt": "春の次の季節は？",
+      "choices": [
+        "夏",
+        "冬"
+      ],
+      "answer": 3
+    }
+  ]
+}

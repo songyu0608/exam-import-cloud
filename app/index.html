@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exam Import Cloud | 問題ファイル事前チェック</title>
+<style>
+:root{color-scheme:light;font:16px system-ui,sans-serif;color:#203047;background:#f2f6f8}
+body{margin:0;padding:clamp(1rem,4vw,3rem)}
+main{max-width:680px;margin:auto;background:white;border:1px solid #cbd9df;border-radius:18px;padding:clamp(1rem,5vw,2.5rem)}
+header p{color:#076254;letter-spacing:.08em;font-size:.85rem;font-weight:bold}
+h1{line-height:1.22} form{display:grid;gap:1rem;margin:1.5rem 0}
+input{width:100%;max-width:100%;box-sizing:border-box}
+button{background:#076254;color:white;font:inherit;font-weight:bold;padding:.75rem 1.2rem;border:0;border-radius:8px;justify-self:start}
+button:disabled{opacity:.6} a{color:#076254} #status{font-weight:bold} li{margin:.4rem 0}
+</style>
+<main><header><p>EXAM IMPORT CLOUD / LOCAL DEMO</p><h1>問題ファイルの事前チェック</h1></header>
+<p>JSONを選ぶと、問題のID重複や正解の指定ミスを検出します。既存サイトには反映しません。</p>
+<a href="/sample.json" download>エラー入りサンプルをダウンロード</a>
+<form><label for="upload">問題ファイル（JSON・最大256 KB）</label><input id="upload" type="file" accept=".json,application/json" required><button>チェックする</button></form>
+<p id="status" role="status" aria-live="polite">ファイルをお選びください。</p><ul id="results"></ul>
+</main>
+<script>
+const labels={FILE_TOO_LARGE:'サイズ上限を超えています',INVALID_JSON:'UTF-8のJSONとして読み取れません',QUESTIONS_EXPECTED:'questionsには1〜200問が必要です',QUESTION_OBJECT_EXPECTED:'問題データの形式が不正です',INVALID_ID:'IDの形式が不正です',DUPLICATE_ID:'問題IDが重複しています',PROMPT_REQUIRED:'問題文がありません',INVALID_CHOICES:'選択肢は2〜6件必要です',ANSWER_REQUIRED:'正解の指定がありません',ANSWER_OUT_OF_RANGE:'正解番号が選択肢の範囲外です'};
+const input=document.querySelector('input'), button=document.querySelector('button'), statusLine=document.querySelector('#status'), list=document.querySelector('#results');
+let pending=null;
+input.addEventListener('change',()=>{
+ pending=null;button.textContent='チェックする';
+ statusLine.textContent='';list.replaceChildren();
+});
+function finish(message){
+ pending=null;button.textContent='新しくチェックする';statusLine.textContent=message;
+}
+function pause(message){
+ button.textContent='結果の取得を再開';
+ statusLine.textContent=message+' 再送せずに結果の取得を再開できます。ジョブ ID：'+pending.id;
+}
+document.querySelector('form').addEventListener('submit',async ev=>{
+ ev.preventDefault();list.replaceChildren();
+ const file=input.files[0]; if(!file) return;
+ if(file.size>256000){statusLine.textContent='サイズ上限を超えています'; return;}
+ statusLine.textContent='チェック中…';button.disabled=true;input.disabled=true;
+ try{
+  if(pending?.file!==file) pending={file,key:crypto.randomUUID()};
+  // A confirmed upload can resume with GET alone, even after a lost poll.
+  if(!pending.id){
+   const headers={'Content-Type':'application/json','Idempotency-Key':pending.key};
+   for(let attempt=0;attempt<2;attempt++){
+    const r=await fetch('/api/jobs',{method:'POST',headers,body:file});
+    const job=await r.json();
+    if(r.ok && job.id){pending.id=job.id;break;}
+    if(r.status===409){
+     statusLine.textContent='送信内容が前回と異なります。ファイルを選び直してください。';return;
+    }
+    if(r.status!==503 || job.error!=='UPLOAD_UNCERTAIN') throw Error();
+    if(attempt===1){
+     statusLine.textContent='受付を確認できません。同じファイルのまま再試行してください。ジョブ ID：'+job.id;return;
+    }
+    statusLine.textContent='受付を確認できないため、同じキーで再試行しています…';
+    await new Promise(resolve=>setTimeout(resolve,300));
+   }
+  }
+  for(let i=0;i<30;i++){
+   const r=await fetch('/api/jobs/'+encodeURIComponent(pending.id),{
+    cache:'no-store',signal:globalThis.AbortSignal?.timeout?.(5000)
+   });
+   if(r.status===404){
+    finish('期限切れ、またはジョブが見つかりません。必要なら新しくチェックしてください。');return;
+   }
+   if(!r.ok) throw Error();
+   const job=await r.json();
+   if(job.id!==pending.id) throw Error();
+   if(job.state==='completed'){
+    for(const {item,code} of job.report.errors){
+     const li=document.createElement('li');li.textContent=(item?item+'番：':'')+(labels[code]||code);list.append(li);
+    }
+    finish(job.report.count+'問を確認 / エラー '+job.report.errors.length+'件');return;
+   }
+   if(job.state==='failed'){finish('検証に失敗しました。必要なら新しくチェックしてください。');return;}
+   await new Promise(resolve=>setTimeout(resolve,200));
+  }
+  pause('結果を待っています。');
+ }catch{
+  if(pending?.id) pause('結果を取得できませんでした。');
+  else statusLine.textContent='受付を確認できません。同じファイルのまま再試行してください。';
+ }finally{button.disabled=false;input.disabled=false}
+});
+</script></html>
