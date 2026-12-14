@@ -150,3 +150,30 @@ test('a new file selection abandons the paused job',async()=>{
   assert.notEqual(ui.posts[1].id,ui.posts[0].id);
   assert.equal(ui.results.rows.length,3);
 });
+
+test('a stale file read asks for reselection before any POST',async()=>{
+  const ui=setup();
+  ui.select({size:sample.size,async arrayBuffer(){throw Error('file changed')}});
+  await ui.click();
+  assert.equal(ui.posts.length,0);
+  assert.equal(ui.gets.length,0);
+  assert.match(ui.controls['#status'].textContent,/選び直して/);
+  assert.equal(ui.controls.input.value,'');
+  ui.select();
+  await ui.click();
+  assert.equal(ui.posts.length,1);
+  assert.equal(ui.controls['#status'].textContent,'4問を確認 / エラー 3件');
+});
+
+test('replacing the File without a change event keeps resume GET-only',async()=>{
+  const ui=setup('offline');
+  await ui.click();
+  const first=ui.posts[0];
+  ui.controls.input.files=[new Blob([sample])];
+  assert.equal(ui.controls.button.textContent,'結果の取得を再開');
+  ui.reconnect();
+  await ui.click();
+  assert.equal(ui.posts.length,1);
+  assert.deepEqual([...new Set(ui.gets)],[first.id]);
+  assert.equal(ui.controls['#status'].textContent,'4問を確認 / エラー 3件');
+});

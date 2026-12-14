@@ -14,7 +14,8 @@ button:disabled{opacity:.6} a{color:#076254} #status{font-weight:bold} li{margin
 <main><header><p>EXAM IMPORT CLOUD / LOCAL DEMO</p><h1>問題ファイルの事前チェック</h1></header>
 <p>JSONを選ぶと、問題のID重複や正解の指定ミスを検出します。既存サイトには反映しません。</p>
 <a href="/sample.json" download>エラー入りサンプルをダウンロード</a>
-<form><label for="upload">問題ファイル（JSON・最大256 KB）</label><input id="upload" type="file" accept=".json,application/json" required><button>チェックする</button></form>
+<form><label for="upload">問題ファイル（JSON・最大256 KB）</label><input id="upload" type="file" accept=".json,application/json" aria-describedby="file-hint" required>
+<small id="file-hint">上書き保存したときは、同じファイル名でも選び直してからチェックしてください。</small><button>チェックする</button></form>
 <p id="status" role="status" aria-live="polite">ファイルをお選びください。</p><ul id="results"></ul>
 </main>
 <script>
@@ -37,17 +38,24 @@ function pause(message){
 }
 document.querySelector('form').addEventListener('submit',async ev=>{
  ev.preventDefault();list.replaceChildren();
- const file=input.files[0]; if(!file) return;
- if(file.size===0) return rejectInput('ファイルが空です。データの入ったJSONファイルを選び直してください。');
- if(file.size>256000) return rejectInput('サイズ上限を超えています。256,000バイト以下のJSONファイルを選び直してください。');
+ if(!pending && !input.files[0]) return;
  statusLine.textContent='チェック中…';button.disabled=true;input.disabled=true;
  try{
-  if(pending?.file!==file) pending={file,key:crypto.randomUUID()};
-  // A confirmed upload can resume with GET alone, even after a lost poll.
+  // Only a new check reads the file. Chromium can replace the File on picker cancel.
+  if(!pending){
+   const file=input.files[0];
+   if(file.size===0) return rejectInput('ファイルが空です。データの入ったJSONファイルを選び直してください。');
+   if(file.size>256000) return rejectInput('サイズ上限を超えています。256,000バイト以下のJSONファイルを選び直してください。');
+   let body;
+   try{body=await file.arrayBuffer()}
+   catch{return rejectInput('ファイルを読み込めません。保存したJSONファイルを選び直してください。')}
+   pending={key:crypto.randomUUID(),body};
+  }
+  // Retry the same bytes until accepted. A confirmed job only needs GET.
   if(!pending.id){
    const headers={'Content-Type':'application/json','Idempotency-Key':pending.key};
    for(let attempt=0;attempt<2;attempt++){
-    const r=await fetch('/api/jobs',{method:'POST',headers,body:file});
+    const r=await fetch('/api/jobs',{method:'POST',headers,body:pending.body});
     // A size rejection can arrive without a JSON body.
     if(r.status===413) return rejectInput('ファイルサイズが範囲外です。1〜256,000バイトのJSONファイルを選び直してください。');
     if([400,411,415,422].includes(r.status)){
@@ -57,7 +65,7 @@ document.querySelector('form').addEventListener('submit',async ev=>{
      statusLine.textContent='送信内容が前回と異なります。ファイルを選び直してください。';return;
     }
     const job=await r.json();
-    if(r.ok && job.id){pending.id=job.id;break;}
+    if(r.ok && job.id){pending={key:pending.key,id:job.id};break;}
     if(r.status!==503 || job.error!=='UPLOAD_UNCERTAIN') throw Error();
     if(attempt===1){
      statusLine.textContent='受付を確認できません。同じファイルのまま再試行してください。ジョブ ID：'+job.id;return;
