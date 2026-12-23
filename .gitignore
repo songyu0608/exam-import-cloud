@@ -4,3 +4,10 @@ __pycache__/
 .env*
 .venv/
 
+
+# Local SAM build / candidate archives
+.aws-sam/
+release/
+local-server.log
+.venv-security/
+.venv-sam/

@@ -84,6 +84,10 @@ flowchart TD
 
 すでに S3 に入力がある場合、同じキーで再試行しても通知は再発行されません。DLQ への移動は API の状態に自動反映されません。CloudWatch アラームは DLQ の可視メッセージ数を監視する設定で、通知先は未設定です。S3 のライフサイクルと DynamoDB TTL による物理削除は非同期です。
 
+## CI/CD パイプライン
+
+[CI/CD 設計と運用手順](docs/ci-cd.md)では、単体・HTTP 回帰テスト、Chromium、IaC と Python のセキュリティ検査を並列で行い、すべて通過した場合のみ SAM のリリース候補を作成します。別ジョブで成果物をダウンロードし、コミット SHA、チェックサムと Lambda モジュールのスモークテストを確認する構成です。**AWS への実デプロイは行いません。**
+
 ## 検証記録と再現方法
 
 ```sh
@@ -99,8 +103,8 @@ python -m unittest discover -s tests -v
 | [結果取得の再開](tests/ui_resume.cjs) | サーバー起動中に別の端末で `node tests/ui_resume.cjs` を実行。GET の通信断・30 回の待機後に POST 1 回で同じ ID の結果を取得すること、404 後の新規受付、ファイル再選択を確認しました。初回の照会だけをテスト側で制御し、送信と再開後の取得には実際のローカル HTTP を使います。 |
 | [Chromium でのファイル選択](tests/ui_chromium.py) | 任意の追加テストです。Python 版 Playwright と Chromium を用意し、`python local.py` の起動中に別の端末で `python -m tests.ui_chromium -v` を実行します。上書き後の再選択と、同じファイルを選んで `cancel` が発生した後の GET のみの再開を確認します。 |
 | UI | サーバー起動中に別の端末で `node tests/ui_contract.cjs` を実行。Node.js 24.24.0 で通過。別途、ヘッドレス Chromium 158 の幅 880 px と 390 px でダウンロードからエラー 3 件の表示まで確認しました。 |
-| 構成・CI | [GitHub Actions](.github/workflows/check.yml) は Python 3.12 の単体テスト、Node.js 24 を使った HTTP 503 の同一キー再試行と入力検証・GET だけでの結果再開、`cfn-lint` を実行します。いずれも [#2 マージ後の `main` 実行](https://github.com/songyu0608/exam-import-cloud/actions/runs/48993098035)で成功しました。AWS へのデプロイは行っていません。 |
-| 未検証 | 独立した SAM 変換・ビルド、AWS 上の署名認証、S3 から SQS への配信、DynamoDB の条件判定、DLQ とアラームの動作は未確認です。 |
+| 旧構成の CI 実績 | 以前の [GitHub Actions](.github/workflows/check.yml) では Python 3.12 の単体テスト、Node.js 24 を使った HTTP 503 の同一キー再試行と入力検証・GET だけでの結果再開、`cfn-lint` を実行しました。いずれも [#2 マージ後の `main` 実行](https://github.com/songyu0608/exam-import-cloud/actions/runs/48993098035)で成功しました。AWS へのデプロイは行っていません。 |
+| 未検証 | AWS 上の SAM 変換・デプロイ、署名認証、S3 から SQS への配信、DynamoDB の条件判定、DLQ とアラームの動作は未確認です。 |
 
 モックはアプリが受け取るイベントや AWS への呼び出しを模擬します。S3 の条件付き保存には `IfNoneMatch` 対応の SDK が必要です。ローカルでは botocore 1.44.23 のパラメーター定義と照合しました。実際の権限やサービス間連携を検証するには、費用と権限を確認した隔離環境で、署名の有無による受付の違い、通知の重複、障害からの復旧を別途確認する必要があります。
 
