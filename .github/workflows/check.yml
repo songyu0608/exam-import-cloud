@@ -1,23 +1,162 @@
-name: Verify local MVP
-on: [push, pull_request]
+name: Verify and package
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, improve/ci-release-gates]  # Also test the stacked worker fix.
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_EC2_METADATA_DISABLED: 'true'
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  SAM_CLI_TELEMETRY: '0'
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
       - name: Check same-key recovery after HTTP 503
         run: python -m tests.test_retry_http
       - name: Check upload validation and GET-only resume
         run: python -m tests.test_retry_http --resume
-      - run: python -m pip install cfn-lint
-      - run: cfn-lint template.yaml
 
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Run browser regression against local server
+        shell: bash
+        run: |
+          python local.py > local-server.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            kill -0 "$server_pid" || { cat local-server.log; exit 1; }
+            if curl --fail --silent http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:8765/ >/dev/null
+          python -m tests.ui_chromium -v
+      - name: Keep server log on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: browser-failure-log
+          path: local-server.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cfn-lint==1.64.0 bandit==1.9.4 PyYAML==6.0.5
+      - name: Static template validation
+        run: cfn-lint template.yaml
+      - name: Verify infrastructure security contract and negative fixtures
+        run: |
+          python scripts/check_infra.py
+          python -m unittest scripts.test_check_infra -v
+      - name: Static Python security analysis (medium/high severity)
+        run: bandit -r app local.py -ll
+
+  package:
+    needs: [test, browser, security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install aws-sam-cli==1.175.0
+      - name: Build SAM application locally (no AWS deployment)
+        run: sam build --template-file template.yaml --build-dir .aws-sam/build --no-cached
+      - name: Package the exact build and record SHA
+        run: |
+          mkdir -p release
+          tar -czf release/sam-build.tar.gz -C .aws-sam/build .
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s\n' "$GITHUB_SHA" > release/commit.txt
+          printf '%s\n' "$SOURCE_SHA" > release/source.txt
+          cd release
+          sha256sum sam-build.tar.gz commit.txt source.txt > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sam-candidate-${{ github.sha }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  release-verification:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install boto3==1.45.7 'moto[dynamodb,s3]==5.2.7' PyYAML==6.0.5
+      - run: python -m unittest scripts.test_verify_build -v
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sam-candidate-${{ github.sha }}
+          path: release/
+      - name: Verify commit and checksums
+        run: |
+          cd release
+          sha256sum sam-build.tar.gz commit.txt source.txt | diff -u SHA256SUMS -
+          test "$(cat commit.txt)" = "$GITHUB_SHA"
+          test "$(cat source.txt)" = "$SOURCE_SHA"
+      - name: Smoke test downloaded artifact, not source tree
+        run: |
+          mkdir -p "$RUNNER_TEMP/sam-build"
+          tar -xzf release/sam-build.tar.gz -C "$RUNNER_TEMP/sam-build"
+          python scripts/verify_build.py "$RUNNER_TEMP/sam-build"
+      - name: Record release candidate verification
+        run: |
+          {
+            echo '## SAM release candidate'
+            printf 'Source SHA (PR head on pull requests): `%s`\n\n' "$SOURCE_SHA"
+            printf 'Built SHA (test merge on pull requests): `%s`\n\n' "$GITHUB_SHA"
+            echo '- Test, browser, and security gates passed.'
+            echo '- SAM artifact checksums and packaged handler smoke tests passed.'
+            echo '- No AWS resources were created or deployed.'
+          } >> "$GITHUB_STEP_SUMMARY"
