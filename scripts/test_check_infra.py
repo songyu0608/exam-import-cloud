@@ -38,6 +38,20 @@ class InfraGate(unittest.TestCase):
         self.assertTrue(violations(self.template))
 
 
+    def test_embedded_sam_connectors_require_review(self):
+        for name in ("ApiFunction", "WorkerFunction"):
+            with self.subTest(function=name):
+                template = deepcopy(self.original)
+                template["Resources"][name]["Connectors"] = {"ExtraGrant": {"Properties": {
+                    "Destination": {"Id": "Uploads"}, "Permissions": ["Read", "Write"]}}}
+                self.assertIn("Connectors", violations(template)[0])
+
+    def test_only_reviewed_resource_attributes_allowed(self):
+        self.resources["Uploads"]["DependsOn"] = "Jobs"
+        self.assertTrue(violations(self.template))
+        self.original["Resources"]["Jobs"]["Condition"] = "OtherCondition"
+        self.assertTrue(violations(self.original))
+
     def test_extra_resources_require_review(self):
         for kind in ("AWS::S3::Bucket", "AWS::S3::BucketPolicy", "AWS::IAM::Role",
                      "AWS::IAM::Policy", "AWS::Lambda::Url", "AWS::Lambda::Permission",
