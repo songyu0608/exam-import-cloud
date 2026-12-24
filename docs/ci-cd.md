@@ -24,9 +24,19 @@ flowchart LR
 | browser | Chromium で実際のファイル選択・再選択・取得再開を検証 | ビルドしない。ログを保存 |
 | security | cfn-lint、S3 公開禁止・IAM 認証・権限範囲などの独自契約テスト、Bandit | ビルドしない |
 | package | SAM CLI でローカルビルドし、コミット SHA と SHA-256 を含む成果物を保存 | リリース検証しない |
-| release-verification | 同じ実行の成果物を取得し、コミット・チェックサム・Lambda モジュールの読み込み・実際のサンプル検証 | リリース候補の検証失敗 |
+| release-verification | 同じ実行の成果物を取得し、ソースとビルドの SHA、チェックサム、moto でのハンドラー実行 | リリース候補の検証失敗 |
 
-PR の更新と main への push で起動する。並行実行は ref ごとに制御し、古い検証をキャンセルする。GitHub Actions の権限は読み取りのみとし、checkout の認証情報を保持しない。利用する Actions はコミット SHA で固定し、更新時は差分と参照先を確認して見直す。Python の検査・ビルドツールは直接依存のバージョンを固定している（推移依存は固定していない）。
+main 宛ての PR、後続の変更を検証する improve/ci-release-gates 宛ての PR、main への push で起動する。並行実行は ref ごとに制御し、古い検証をキャンセルする。GitHub Actions の権限は読み取りのみとし、checkout の認証情報を保持しない。利用する Actions はコミット SHA で固定し、更新時は差分と参照先を確認して見直す。Python の検査・ビルドツールは直接依存のバージョンを固定している（推移依存は固定していない）。
+
+## どのコミットを検証したか
+
+[PR のイベント](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)では `source.txt` が PR の head、`commit.txt` が実際にチェックアウトしたテスト用マージコミット（`GITHUB_SHA`）。成果物名には後者を使う。push と手動実行では両方が同じ SHA になる。ダウンロード後はアーカイブと両ファイルの SHA-256 を再計算し、両方のコミットをイベントの値と照合する。
+
+## 検査範囲
+
+- `cfn-lint` で構文と構造を検査する。`scripts/check_infra.py` はこのテンプレート専用。リソースの追加、型やプロパティ集合の変更、別のロール、Function URL、ルートや権限の追加には明示的な見直しを求める。安全な追加やリストの並べ替えでも失敗し得る。SAM 変換後の権限、外部ポリシーや AWS 側の設定までは評価しない。
+- TTL 属性、入力の 1 日後の期限切れ、DLQ の保持設定（4 日）、受信上限（3 回）、アラーム、バッチサイズを検査する。キューの可視性タイムアウトは 120 秒に固定し、[Lambda の推奨値](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)に沿って関数タイムアウトの 6 倍以上を要求する。
+- ビルド後のテンプレートの Handler と CodeUri を検査する。両パッケージを別プロセスで読み込み、合成入力で POST、GET、SQS 形式の通知を 2 回、結果の照会、同じキーの再送を実行する。S3 と DynamoDB は moto で模擬し、SDK の HTTP 送信を遮断する。AWS の配送、認証や実際のランタイム SDK は未検証。
 
 ## 回帰テストの例
 
@@ -71,7 +81,13 @@ python -m venv .venv-sam
 . .venv-sam/bin/activate
 python -m pip install aws-sam-cli==1.175.0
 SAM_CLI_TELEMETRY=0 sam build --template-file template.yaml --build-dir .aws-sam/build --no-cached
-AWS_EC2_METADATA_DISABLED=true python scripts/verify_build.py .aws-sam/build samples/errors.json
+deactivate
+
+python -m venv .venv-smoke
+. .venv-smoke/bin/activate
+python -m pip install boto3==1.45.7 'moto[dynamodb,s3]==5.2.7' PyYAML==6.0.5
+python -m unittest scripts.test_verify_build -v
+AWS_EC2_METADATA_DISABLED=true python scripts/verify_build.py .aws-sam/build
 deactivate
 ```
 
@@ -80,7 +96,7 @@ CI は上記に加え、ブラウザー検証、アーカイブ生成、別ジ�
 参考: [GitHub Actions の安全な利用](https://docs.github.com/en/actions/reference/security/secure-use) ・ [SAM build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-sam-cli-using-build.html)
 
 
-## 変更時のローカル検証（2026-12-23）
+## 初版のローカル検証（2026-12-23、検査拡張前）
 
 | 項目 | 結果 |
 |---|---|

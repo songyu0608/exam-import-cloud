@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, improve/ci-release-gates]  # Also test the stacked worker fix.
   workflow_dispatch:
 
 permissions:
@@ -15,6 +15,7 @@ concurrency:
 
 env:
   AWS_EC2_METADATA_DISABLED: 'true'
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   SAM_CLI_TELEMETRY: '0'
 
 jobs:
@@ -109,9 +110,11 @@ jobs:
         run: |
           mkdir -p release
           tar -czf release/sam-build.tar.gz -C .aws-sam/build .
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           printf '%s\n' "$GITHUB_SHA" > release/commit.txt
+          printf '%s\n' "$SOURCE_SHA" > release/source.txt
           cd release
-          sha256sum sam-build.tar.gz commit.txt > SHA256SUMS
+          sha256sum sam-build.tar.gz commit.txt source.txt > SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sam-candidate-${{ github.sha }}
@@ -130,7 +133,8 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
-      - run: python -m pip install boto3==1.45.7
+      - run: python -m pip install boto3==1.45.7 'moto[dynamodb,s3]==5.2.7' PyYAML==6.0.5
+      - run: python -m unittest scripts.test_verify_build -v
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sam-candidate-${{ github.sha }}
@@ -138,18 +142,20 @@ jobs:
       - name: Verify commit and checksums
         run: |
           cd release
-          sha256sum -c SHA256SUMS
+          sha256sum sam-build.tar.gz commit.txt source.txt | diff -u SHA256SUMS -
           test "$(cat commit.txt)" = "$GITHUB_SHA"
+          test "$(cat source.txt)" = "$SOURCE_SHA"
       - name: Smoke test downloaded artifact, not source tree
         run: |
           mkdir -p "$RUNNER_TEMP/sam-build"
           tar -xzf release/sam-build.tar.gz -C "$RUNNER_TEMP/sam-build"
-          python scripts/verify_build.py "$RUNNER_TEMP/sam-build" samples/errors.json
+          python scripts/verify_build.py "$RUNNER_TEMP/sam-build"
       - name: Record release candidate verification
         run: |
           {
             echo '## SAM release candidate'
-            printf 'Commit: `%s`\n\n' "$GITHUB_SHA"
+            printf 'Source SHA (PR head on pull requests): `%s`\n\n' "$SOURCE_SHA"
+            printf 'Built SHA (test merge on pull requests): `%s`\n\n' "$GITHUB_SHA"
             echo '- Test, browser, and security gates passed.'
             echo '- SAM artifact checksums and packaged handler smoke tests passed.'
             echo '- No AWS resources were created or deployed.'
