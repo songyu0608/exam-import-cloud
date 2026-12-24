@@ -16,12 +16,14 @@ class FakeClientError(Exception):
         self.response = {"Error": {"Code":code}}
 
 def load_worker(db, s3):
-    boto = SimpleNamespace(client=lambda _name: s3, resource=lambda _name: SimpleNamespace(Table=lambda _table: db))
+    boto = SimpleNamespace(client=lambda _name, *, config: s3, resource=lambda _name, *, config: SimpleNamespace(Table=lambda _table: db))
     exc = ModuleType("botocore.exceptions")
     exc.ClientError = FakeClientError
+    config = SimpleNamespace(Config=SimpleNamespace)
     spec = spec_from_file_location("handlers_under_test", ROOT/"app/handlers.py")
     handler = module_from_spec(spec)
-    with patch.dict("sys.modules", {"boto3":boto, "botocore.exceptions":exc, "validator":validator}):
+    with patch.dict("sys.modules", {"boto3": boto, "botocore.exceptions": exc,
+                                    "botocore.config": config, "validator": validator}):
         spec.loader.exec_module(handler)
     return handler
 

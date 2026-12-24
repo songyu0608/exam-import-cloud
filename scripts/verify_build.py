@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import yaml
 
@@ -96,7 +96,8 @@ def invoke():
 
         # Drive the actual conditional failure write against moto. Derive the
         # receive budget independently from the built queue, not handler code.
-        resources = yaml.safe_load(Path("../template.yaml").read_text(encoding="utf-8"))["Resources"]
+        template = yaml.safe_load(Path("../template.yaml").read_text(encoding="utf-8"))
+        resources = template["Resources"]
         limit = resources["WorkQueue"]["Properties"]["RedrivePolicy"]["maxReceiveCount"]
         post["headers"]["Idempotency-Key"] = "synthetic-retry"
         jid = json.loads(handlers.api(post, None)["body"])["id"]
@@ -117,6 +118,31 @@ def invoke():
         replay = handlers.api(post, None)
         assert replay["statusCode"] == 200 and json.loads(replay["body"]) == {"id": jid, "state": "failed"}
         print(f"{Path.cwd().name}: retry budget, failed state and keyed replay passed")
+
+    verify_sdk_budget(handlers, template, get)
+
+
+def verify_sdk_budget(handlers, template, get):
+    """Inject transport timeouts below botocore's retry loop, outside moto."""
+    from botocore.exceptions import ReadTimeoutError
+
+    seconds = template["Globals"]["Function"]["Timeout"]
+    cfg = handlers.SDK_CONFIG
+    assert cfg.retries["total_max_attempts"] == 1
+    assert 2 * (cfg.connect_timeout + cfg.read_timeout) + handlers.RETURN_MS / 1000 < seconds
+    context = Mock()
+    context.get_remaining_time_in_millis.return_value = seconds * 1000
+    timeout = ReadTimeoutError(endpoint_url="https://synthetic.invalid")
+    with patch("botocore.httpsession.URLLib3Session.send", side_effect=timeout) as send:
+        result = handlers.api(get, context)
+        assert result["statusCode"] == 503 and json.loads(result["body"])["error"] == "JOB_STORE_UNAVAILABLE"
+        assert send.call_count == 1
+        send.reset_mock()
+        with patch.object(handlers, "table", return_value=Mock()):
+            result = handlers.api({"routeKey": "POST /jobs", "body": "{}"}, context)
+        assert result["statusCode"] == 503 and json.loads(result["body"])["error"] == "UPLOAD_UNCERTAIN"
+        assert send.call_count == 1
+    print(f"{Path.cwd().name}: single SDK attempts on DynamoDB and S3 timeouts passed")
 
 
 if __name__ == "__main__":
