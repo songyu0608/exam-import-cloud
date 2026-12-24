@@ -59,7 +59,7 @@ class Worker(unittest.TestCase):
     def test_transient_read_error_is_not_swallowed_and_retry_succeeds(self):
         self.s3.get_object.side_effect = [FakeClientError("ServiceUnavailable"),
                                         {"Body":BytesIO((ROOT/"samples/errors.json").read_bytes())}]
-        with self.assertRaises(FakeClientError):
+        with self.assertRaisesRegex(RuntimeError, "Worker record failed"):
             self.worker.process(event(),None)
         self.db.update_item.assert_not_called()
         self.worker.process(event(),None)

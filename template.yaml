@@ -18,7 +18,22 @@ Parameters:
     Type: String
     Description: Globally unique S3 bucket name for this exercise
     AllowedPattern: '[a-z0-9][a-z0-9-]{1,61}[a-z0-9]'
+  DeadLetterTopicArn:
+    Type: String
+    Default: ''
+    Description: Optional existing SNS topic for the DLQ alarm. Empty disables notification.
+    AllowedPattern: '^$|^arn:(aws|aws-cn|aws-us-gov):sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$'
+Conditions:
+  NotifyOnDeadLetter: !Not [!Equals [!Ref DeadLetterTopicArn, '']]
 Resources:
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 14
   Jobs:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -102,6 +117,8 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: handlers.api
+      LoggingConfig:
+        LogGroup: !Ref ApiLogs
       Policies:
         - Statement:
             - Effect: Allow
@@ -131,6 +148,8 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       Handler: handlers.process
+      LoggingConfig:
+        LogGroup: !Ref WorkerLogs
       Policies:
         - SQSPollerPolicy:
             QueueName: !GetAtt WorkQueue.QueueName
@@ -152,6 +171,7 @@ Resources:
   DeadLetterAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
+      AlarmActions: !If [NotifyOnDeadLetter, [!Ref DeadLetterTopicArn], !Ref 'AWS::NoValue']
       AlarmDescription: Inspect failed validation deliveries and recover before input expires
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible

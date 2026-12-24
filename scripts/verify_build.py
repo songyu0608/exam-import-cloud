@@ -94,6 +94,30 @@ def invoke():
         assert replay["statusCode"] == 200 and json.loads(replay["body"]) == {"id": jid, "state": "completed"}
         print(f"{Path.cwd().name}: packaged POST, duplicate delivery, GET and keyed replay passed")
 
+        # Drive the actual conditional failure write against moto. Derive the
+        # receive budget independently from the built queue, not handler code.
+        resources = yaml.safe_load(Path("../template.yaml").read_text(encoding="utf-8"))["Resources"]
+        limit = resources["WorkQueue"]["Properties"]["RedrivePolicy"]["maxReceiveCount"]
+        post["headers"]["Idempotency-Key"] = "synthetic-retry"
+        jid = json.loads(handlers.api(post, None)["body"])["id"]
+        get["pathParameters"]["id"] = jid
+        notice["Records"][0]["s3"]["object"]["key"] = f"jobs/{jid}.json"
+        event["Records"][0]["body"] = json.dumps(notice)
+        with patch.object(handlers, "validate", side_effect=TimeoutError("synthetic")):
+            for attempt in range(1, limit + 1):
+                event["Records"][0]["attributes"]["ApproximateReceiveCount"] = str(attempt)
+                try:
+                    handlers.process(event, None)
+                except RuntimeError as exc:
+                    assert str(exc) == "Worker record failed"
+                else:
+                    raise AssertionError("Worker acknowledged a failed delivery")
+                expected = {"id": jid, "state": "queued" if attempt < limit else "failed"}
+                assert json.loads(handlers.api(get, None)["body"]) == expected
+        replay = handlers.api(post, None)
+        assert replay["statusCode"] == 200 and json.loads(replay["body"]) == {"id": jid, "state": "failed"}
+        print(f"{Path.cwd().name}: retry budget, failed state and keyed replay passed")
+
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--invoke"] and sys.flags.isolated:

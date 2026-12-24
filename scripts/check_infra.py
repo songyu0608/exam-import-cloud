@@ -24,6 +24,8 @@ CloudFormationLoader.add_multi_constructor("!", intrinsic)
 # A new resource, ingress path or policy requires an explicit review, even when
 # all the previously checked logical IDs still have their original properties.
 RESOURCES = {
+    "ApiLogs": ("AWS::Logs::LogGroup", {"RetentionInDays"}),
+    "WorkerLogs": ("AWS::Logs::LogGroup", {"RetentionInDays"}),
     "Jobs": ("AWS::DynamoDB::Table", {
         "BillingMode", "AttributeDefinitions", "KeySchema", "TimeToLiveSpecification"}),
     "DeadLetter": ("AWS::SQS::Queue", {"SqsManagedSseEnabled", "MessageRetentionPeriod"}),
@@ -33,10 +35,10 @@ RESOURCES = {
         "BucketName", "PublicAccessBlockConfiguration", "BucketEncryption",
         "LifecycleConfiguration", "NotificationConfiguration"}),
     "ValidatorApi": ("AWS::Serverless::HttpApi", {"DefaultRouteSettings"}),
-    "ApiFunction": ("AWS::Serverless::Function", {"Handler", "Events", "Policies"}),
-    "WorkerFunction": ("AWS::Serverless::Function", {"Handler", "Events", "Policies"}),
+    "ApiFunction": ("AWS::Serverless::Function", {"Handler", "Events", "Policies", "LoggingConfig"}),
+    "WorkerFunction": ("AWS::Serverless::Function", {"Handler", "Events", "Policies", "LoggingConfig"}),
     "DeadLetterAlarm": ("AWS::CloudWatch::Alarm", {
-        "AlarmDescription", "Namespace", "MetricName", "Dimensions", "Statistic",
+        "AlarmActions", "AlarmDescription", "Namespace", "MetricName", "Dimensions", "Statistic",
         "Period", "EvaluationPeriods", "Threshold", "ComparisonOperator", "TreatMissingData"}),
 }
 
@@ -148,8 +150,17 @@ def violations(template):
                     "ArnEquals": {"aws:SourceArn": {"Sub": "arn:${AWS::Partition}:s3:::${BucketName}"}},
                 }
             }], "S3 notification must restrict queue, source account and bucket")
+    for name in ("Api", "Worker"):
+        require(props(name + "Logs")["RetentionInDays"] == 14 and
+                props(name + "Function")["LoggingConfig"] == {"LogGroup": {"Ref": name + "Logs"}},
+                f"{name} must use its 14-day log group")
+    topic = {"Ref": "DeadLetterTopicArn"}
+    require(template.get("Parameters", {}).get("DeadLetterTopicArn", {}).get("Default") == "" and
+            template.get("Conditions", {}).get("NotifyOnDeadLetter") == {"Not": [{"Equals": [topic, ""]}]},
+            "DLQ notifications must be opt-in")
     alarm = props("DeadLetterAlarm")
     require({k: v for k, v in alarm.items() if k != "AlarmDescription"} == {
+        "AlarmActions": {"If": ["NotifyOnDeadLetter", [topic], {"Ref": "AWS::NoValue"}]},
         "Namespace": "AWS/SQS", "MetricName": "ApproximateNumberOfMessagesVisible",
         "Dimensions": [{"Name": "QueueName", "Value": {"GetAtt": "DeadLetter.QueueName"}}],
         "Statistic": "Maximum", "Period": 60, "EvaluationPeriods": 1, "Threshold": 1,
