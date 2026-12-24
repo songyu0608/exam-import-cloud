@@ -58,7 +58,9 @@ class Table:
             row = self.rows.get(Key["id"])
             if not row or row["state"] != values[":start"] or row["expires"] <= values[":now"]:
                 raise FakeClientError("ConditionalCheckFailedException")
-            row.update(state=values[":end"], reportJson=values[":report"])
+            row["state"] = values[":end"]
+            if ":report" in values:
+                row["reportJson"] = values[":report"]
             self.writes += 1
 
     def jobs(self):
@@ -202,8 +204,8 @@ class KeyedUpload(unittest.TestCase):
 
     def test_retry_repairs_reservation_without_job(self):
         self.db.interrupt_job = True
-        with self.assertRaises(FakeClientError):
-            self.call(submit("attempt"))
+        self.assertEqual(self.call(submit("attempt")), (503, {"error": "JOB_STORE_UNAVAILABLE"}))
+        self.assertEqual(self.s3.puts, 0)
         reserved = next(iter(self.db.rows.values()))["jobId"]
         self.assertEqual(self.call(submit("attempt"))[1]["id"], reserved)
         self.assertEqual((len(self.db.jobs()), self.s3.commits), (1, 1))

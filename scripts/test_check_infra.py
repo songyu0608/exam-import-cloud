@@ -85,6 +85,9 @@ class InfraGate(unittest.TestCase):
             ("WorkQueue", "RedrivePolicy.maxReceiveCount", 4),
             ("DeadLetter", "MessageRetentionPeriod", 60),
             ("DeadLetterAlarm", "Threshold", 100),
+            ("DeadLetterAlarm", "AlarmActions", []),
+            ("ApiLogs", "RetentionInDays", 365),
+            ("WorkerFunction", "LoggingConfig.LogGroup", {"Ref": "ApiLogs"}),
             ("AllowS3Notification", "Queues", [{"Ref": "DeadLetter"}]),
         ):
             with self.subTest(resource=name, path=path):
@@ -95,6 +98,10 @@ class InfraGate(unittest.TestCase):
                     obj = obj[int(part) if part.isdigit() else part]
                 obj[key] = value
                 self.assertTrue(violations(template))
+
+    def test_notification_is_opt_in(self):
+        self.template["Parameters"]["DeadLetterTopicArn"]["Default"] = "unexpected"
+        self.assertTrue(violations(self.template))
 
     def test_visibility_must_cover_worker_timeout(self):
         self.template["Globals"]["Function"]["Timeout"] = 21
