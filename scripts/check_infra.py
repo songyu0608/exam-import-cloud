@@ -55,7 +55,14 @@ def violations(template):
     for name, (kind, fields) in RESOURCES.items():
         resource = resources.get(name, {})
         require(resource.get("Type") == kind, f"{name}: expected {kind}")
-        require("Condition" not in resource, f"{name}: unexpected conditional resource")
+        # Embedded SAM Connectors generate policies outside Properties.Policies.
+        keys = {"Type", "Properties"}
+        if name == "Uploads":
+            keys.add("DependsOn")
+            require(resource.get("DependsOn") == "AllowS3Notification",
+                    "Uploads must depend on AllowS3Notification")
+        require(set(resource) == keys,
+                f"{name}: unreviewed or missing resource keys: {sorted(set(resource) ^ keys)}")
         properties = resource.get("Properties")
         if not isinstance(properties, dict):
             failures.append(f"{name}: missing properties")

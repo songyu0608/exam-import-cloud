@@ -34,7 +34,7 @@ main 宛ての PR、後続の変更を検証する improve/ci-release-gates 宛�
 
 ## 検査範囲
 
-- `cfn-lint` で構文と構造を検査する。`scripts/check_infra.py` はこのテンプレート専用。リソースの追加、型やプロパティ集合の変更、別のロール、Function URL、ルートや権限の追加には明示的な見直しを求める。安全な追加やリストの並べ替えでも失敗し得る。SAM 変換後の権限、外部ポリシーや AWS 側の設定までは評価しない。
+- `cfn-lint` で構文と構造を検査する。`scripts/check_infra.py` はこのテンプレート専用。リソースの追加、型やプロパティ集合の変更、別のロール、Function URL、ルートや権限の追加には明示的な見直しを求める。リソース直下のキーは `Type` と `Properties`、および `Uploads` の指定済みの `DependsOn` に限る。SAM の埋め込み `Connectors` も追加権限を生成し得るため拒否する。安全な追加やリストの並べ替えでも失敗し得る。SAM 変換後の権限、外部ポリシーや AWS 側の設定までは評価しない。
 - TTL 属性、入力の 1 日後の期限切れ、DLQ の保持設定（4 日）、受信上限（3 回）、アラーム、バッチサイズを検査する。キューの可視性タイムアウトは 120 秒に固定し、[Lambda の推奨値](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)に沿って関数タイムアウトの 6 倍以上を要求する。
 - ビルド後のテンプレートの Handler と CodeUri を検査する。両パッケージを別プロセスで読み込み、合成入力で POST、GET、SQS 形式の通知を 2 回、結果の照会、同じキーの再送を実行する。S3 と DynamoDB は moto で模擬し、SDK の HTTP 送信を遮断する。AWS の配送、認証や実際のランタイム SDK は未検証。
 
