@@ -36,6 +36,14 @@ class FileSelection(unittest.TestCase):
             self.upload.click()
         chooser.value.set_files(self.sample)
 
+    def reselect_same_path(self):
+        # Observe the actual picker event instead of synthesizing a change.
+        self.upload.evaluate("""el => {
+            el.addEventListener('cancel', () => el.dataset.cancelled = 'yes', {once:true});
+        }""")
+        self.pick_sample()
+        expect(self.upload).to_have_attribute("data-cancelled", "yes")
+
     def download_report(self):
         requests = len(self.requests)
         with self.page.expect_download() as download:
@@ -78,6 +86,7 @@ class FileSelection(unittest.TestCase):
         ]})
 
     def test_download_includes_every_field_at_the_question_limit(self):
+        self.page.set_viewport_size({"width": 390, "height": 844})
         row = {"id": "invalid id", "prompt": " ", "choices": ["synthetic"], "answer": 0}
         self.upload.set_input_files({
             "name": "synthetic.json", "mimeType": "application/json",
@@ -85,6 +94,7 @@ class FileSelection(unittest.TestCase):
         })
         self.button.click()
         expect(self.status).to_have_text("200問を確認 / エラー 800件")
+        expect(self.report).to_be_in_viewport()
         fields = [("INVALID_ID", "id"), ("PROMPT_REQUIRED", "prompt"),
                   ("INVALID_CHOICES", "choices"), ("ANSWER_OUT_OF_RANGE", "answer")]
         self.assertEqual(self.download_report(), {"count": 200, "errors": [
@@ -115,6 +125,30 @@ class FileSelection(unittest.TestCase):
         self.assertEqual(len(keys), 2)
         self.assertNotEqual(*keys)
 
+    def test_same_path_cancel_clears_completed_report(self):
+        self.sample.write_text('{"questions":[{}]}', encoding="utf-8")
+        self.pick_sample()
+        self.button.click()
+        expect(self.status).to_have_text("1問を確認 / エラー 4件")
+        expect(self.report).to_be_visible()
+        expect(self.page.locator("#results li")).to_have_count(4)
+
+        rows = [{"id": key, "prompt": "?", "choices": ["a", "b"], "answer": 1}
+                for key in ("synthetic-a", "synthetic-b")]
+        self.sample.write_text(json.dumps({"questions": rows}), encoding="utf-8")
+        self.reselect_same_path()
+        expect(self.report).to_be_hidden()
+        self.assertIsNone(self.report.get_attribute("href"))
+        expect(self.page.locator("#results li")).to_have_count(0)
+        expect(self.status).to_have_text("")
+        expect(self.button).to_have_text("チェックする")
+        self.assertEqual(sum(r.method == "POST" for r in self.requests), 1)
+
+        self.button.click()
+        expect(self.status).to_have_text("2問を確認 / エラー 0件")
+        self.assertEqual(self.downloads, [])
+        self.assertEqual(self.download_report(), {"count": 2, "errors": []})
+
     def test_same_path_cancel_resumes_only_the_original_get(self):
         self.page.route("**/api/jobs/*", lambda route: route.abort(), times=1)
         self.button.click()
@@ -123,12 +157,7 @@ class FileSelection(unittest.TestCase):
         initial_get = next(r.url for r in self.requests if r.method == "GET")
         expect(self.status).to_contain_text(initial_get.split("/")[-1])
 
-        # Observe the actual picker event instead of synthesizing a change.
-        self.upload.evaluate("""el => {
-            el.addEventListener('cancel', () => el.dataset.cancelled = 'yes', {once:true});
-        }""")
-        self.pick_sample()
-        expect(self.upload).to_have_attribute("data-cancelled", "yes")
+        self.reselect_same_path()
         expect(self.button).to_have_text("結果の取得を再開")
         self.button.click()
         expect(self.status).to_have_text("4問を確認 / エラー 3件")

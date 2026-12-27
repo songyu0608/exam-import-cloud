@@ -16,11 +16,12 @@ button:disabled{opacity:.6} a{color:#076254} #status{font-weight:bold} li{margin
 <a href="/sample.json" download>エラー入りサンプルをダウンロード</a>
 <form><label for="upload">問題ファイル（JSON・最大256 KB）</label><input id="upload" type="file" accept=".json,application/json" aria-describedby="file-hint" required>
 <small id="file-hint">上書き保存したときは、同じファイル名でも選び直してからチェックしてください。</small><button>チェックする</button></form>
-<p id="status" role="status" aria-live="polite">ファイルをお選びください。</p><ul id="results"></ul>
+<p id="status" role="status" aria-live="polite">ファイルをお選びください。</p>
 <div id="report-download" hidden>
  <a id="report-link" download="validation-report.json">検証結果をダウンロード（JSON）</a><br>
  <small>問題数とエラーの詳細（問題番号・コード・パス）だけを保存します。問題文や元のファイル名は含みません。</small>
 </div>
+<ul id="results"></ul>
 </main>
 <script>
 const issues={
@@ -55,9 +56,14 @@ function clearReport(){
  download.hidden=true;
  link.removeAttribute('href');
 }
-input.addEventListener('change',()=>{
+function resetSelection(){
  pending=null;button.textContent='チェックする';
  statusLine.textContent='';clearReport();
+}
+input.addEventListener('change',resetSelection);
+input.addEventListener('cancel',()=>{
+ // Chromium may replace a file at the same path. Keep interrupted jobs resumable.
+ if(!download.hidden) resetSelection();
 });
 function rejectInput(message){
  pending=null;input.value='';button.textContent='チェックする';statusLine.textContent=message;

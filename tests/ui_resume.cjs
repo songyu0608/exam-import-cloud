@@ -17,7 +17,7 @@ function setup(fault){
   const results={rows:[],replaceChildren(){this.rows=[]},append(x){this.rows.push(x.textContent)}};
   const controls={
     form:{addEventListener(_,cb){submit=cb}},
-    input:{files:[sample],addEventListener(_,cb){change=cb}},
+    input:{files:[sample],addEventListener(type,cb){if(type==='change')change=cb}},
     button:{disabled:false,textContent:'チェックする'},'#status':{},'#results':results,
     '#report-download':{hidden:true},'#report-link':{removeAttribute(name){delete this[name]}}
   };
