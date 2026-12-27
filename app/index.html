@@ -17,14 +17,47 @@ button:disabled{opacity:.6} a{color:#076254} #status{font-weight:bold} li{margin
 <form><label for="upload">問題ファイル（JSON・最大256 KB）</label><input id="upload" type="file" accept=".json,application/json" aria-describedby="file-hint" required>
 <small id="file-hint">上書き保存したときは、同じファイル名でも選び直してからチェックしてください。</small><button>チェックする</button></form>
 <p id="status" role="status" aria-live="polite">ファイルをお選びください。</p><ul id="results"></ul>
+<div id="report-download" hidden>
+ <a id="report-link" download="validation-report.json">検証結果をダウンロード（JSON）</a><br>
+ <small>問題数とエラーの詳細（問題番号・コード・パス）だけを保存します。問題文や元のファイル名は含みません。</small>
+</div>
 </main>
 <script>
-const labels={FILE_TOO_LARGE:'サイズ上限を超えています',INVALID_JSON:'UTF-8のJSONとして読み取れません',QUESTIONS_EXPECTED:'questionsには1〜200問が必要です',QUESTION_OBJECT_EXPECTED:'問題データの形式が不正です',INVALID_ID:'IDの形式が不正です',DUPLICATE_ID:'問題IDが重複しています',PROMPT_REQUIRED:'問題文がありません',INVALID_CHOICES:'選択肢は2〜6件必要です',ANSWER_REQUIRED:'正解の指定がありません',ANSWER_OUT_OF_RANGE:'正解番号が選択肢の範囲外です'};
+const issues={
+ FILE_TOO_LARGE:{label:'サイズ上限を超えています',path:'$'},
+ INVALID_JSON:{label:'UTF-8のJSONとして読み取れません',path:'$'},
+ QUESTIONS_EXPECTED:{label:'questionsには1〜200問が必要です',path:'$.questions'},
+ QUESTION_OBJECT_EXPECTED:{label:'問題データの形式が不正です',suffix:''},
+ INVALID_ID:{label:'IDの形式が不正です',suffix:'.id'},
+ DUPLICATE_ID:{label:'問題IDが重複しています',suffix:'.id'},
+ PROMPT_REQUIRED:{label:'問題文がありません',suffix:'.prompt'},
+ INVALID_CHOICES:{label:'選択肢は2〜6件必要です',suffix:'.choices'},
+ ANSWER_REQUIRED:{label:'正解の指定がありません',suffix:'.answer'},
+ ANSWER_OUT_OF_RANGE:{label:'正解番号が選択肢の範囲外です',suffix:'.answer'}
+};
 const input=document.querySelector('input'), button=document.querySelector('button'), statusLine=document.querySelector('#status'), list=document.querySelector('#results');
+const download=document.querySelector('#report-download'), link=document.querySelector('#report-link');
 let pending=null;
+// Only export known codes and positions. Never copy a whole response or a supplied path.
+function validationReport({count,errors}){
+ if(!Number.isInteger(count)||count<0||count>200||!Array.isArray(errors)) throw Error();
+ // The validator reports one file error or at most one error per question field.
+ if(count===0 ? errors.length!==1 : errors.length>4*count) throw Error();
+ return {count,errors:errors.map(({item,code})=>{
+  if(!Number.isInteger(item)||typeof code!=='string'||!Object.hasOwn(issues,code)) throw Error();
+  const {path,suffix}=issues[code];
+  if(path ? count!==0||item!==0 : item<1||item>count) throw Error();
+  return {item,code,path:path ?? `$.questions[${item-1}]${suffix}`};
+ })};
+}
+function clearReport(){
+ list.replaceChildren();
+ download.hidden=true;
+ link.removeAttribute('href');
+}
 input.addEventListener('change',()=>{
  pending=null;button.textContent='チェックする';
- statusLine.textContent='';list.replaceChildren();
+ statusLine.textContent='';clearReport();
 });
 function rejectInput(message){
  pending=null;input.value='';button.textContent='チェックする';statusLine.textContent=message;
@@ -37,7 +70,7 @@ function pause(message){
  statusLine.textContent=message+' 再送せずに結果の取得を再開できます。ジョブ ID：'+pending.id;
 }
 document.querySelector('form').addEventListener('submit',async ev=>{
- ev.preventDefault();list.replaceChildren();
+ ev.preventDefault();clearReport();
  if(!pending && !input.files[0]) return;
  statusLine.textContent='チェック中…';button.disabled=true;input.disabled=true;
  try{
@@ -85,10 +118,14 @@ document.querySelector('form').addEventListener('submit',async ev=>{
    const job=await r.json();
    if(job.id!==pending.id) throw Error();
    if(job.state==='completed'){
-    for(const {item,code} of job.report.errors){
-     const li=document.createElement('li');li.textContent=(item?item+'番：':'')+(labels[code]||code);list.append(li);
+    const report=validationReport(job.report);
+    for(const {item,code} of report.errors){
+     const li=document.createElement('li');li.textContent=(item?item+'番：':'')+issues[code].label;list.append(li);
     }
-    finish(job.report.count+'問を確認 / エラー '+job.report.errors.length+'件');return;
+    finish(report.count+'問を確認 / エラー '+report.errors.length+'件');
+    link.href='data:application/json;charset=utf-8,'+encodeURIComponent(JSON.stringify(report,null,2));
+    download.hidden=false;
+    return;
    }
    if(job.state==='failed'){finish('検証に失敗しました。必要なら新しくチェックしてください。');return;}
    await new Promise(resolve=>setTimeout(resolve,200));
