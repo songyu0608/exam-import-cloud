@@ -10,7 +10,8 @@ const sample=new Blob([readFileSync('samples/errors.json')]);
 let click;
 const results={children:[],replaceChildren(){this.children=[]},append(x){this.children.push(x)}};
 const controls={'form':{addEventListener(_,cb){click=cb}},'input':{files:[sample],addEventListener(){}},
-  'button':{disabled:false},'#status':{textContent:''},'#results':results};
+  'button':{disabled:false},'#status':{textContent:''},'#results':results,
+  '#report-download':{hidden:true},'#report-link':{removeAttribute(name){delete this[name]}}};
 vm.runInNewContext(script,{crypto,document:{querySelector:s=>controls[s],createElement:()=>({})},
   fetch:(url,opts)=>fetch('http://127.0.0.1:'+port+url,opts),setTimeout});
 (async()=>{
@@ -19,5 +20,6 @@ vm.runInNewContext(script,{crypto,document:{querySelector:s=>controls[s],createE
   assert.deepEqual(results.children.map(x=>x.textContent),[
     '2番：問題IDが重複しています','3番：正解の指定がありません','4番：正解番号が選択肢の範囲外です']);
   assert.equal(controls.button.disabled,false);
+  assert.equal(controls['#report-download'].hidden,false);
   console.log('UI script: uploaded the sample and rendered exactly 3 error rows');
 })().catch(e=>{console.error(e);process.exitCode=1});

@@ -17,8 +17,9 @@ function setup(fault){
   const results={rows:[],replaceChildren(){this.rows=[]},append(x){this.rows.push(x.textContent)}};
   const controls={
     form:{addEventListener(_,cb){submit=cb}},
-    input:{files:[sample],addEventListener(_,cb){change=cb}},
-    button:{disabled:false,textContent:'チェックする'},'#status':{},'#results':results
+    input:{files:[sample],addEventListener(type,cb){if(type==='change')change=cb}},
+    button:{disabled:false,textContent:'チェックする'},'#status':{},'#results':results,
+    '#report-download':{hidden:true},'#report-link':{removeAttribute(name){delete this[name]}}
   };
   async function request(path,options){
     if(options.method==='POST'){
@@ -36,6 +37,8 @@ function setup(fault){
       if(fault==='offline') throw new TypeError('temporary connection loss');
       if(fault==='queued') return Response.json({id,state:'queued'});
       if(fault==='expired') return Response.json({error:'NOT_FOUND'},{status:404});
+      if(fault==='failed') return Response.json({id,state:'failed'});
+      if(typeof fault==='function') return Response.json({id,state:'completed',report:fault()});
     }
     return fetch(base+path,options);
   }
@@ -106,6 +109,7 @@ for(const fault of ['offline','queued']){
     assert.equal(ui.gets.length,fault==='offline'?1:30);
     assert.equal(ui.controls.button.disabled,false);
     assert.equal(ui.results.rows.length,0);
+    assert.equal(ui.controls['#report-download'].hidden,true);
     const first=ui.posts[0],before=ui.gets.length;
     assert.ok(first.key && first.id);
     ui.reconnect();
@@ -117,6 +121,7 @@ for(const fault of ['offline','queued']){
     assert.deepEqual(ui.results.rows,[
       '2番：問題IDが重複しています','3番：正解の指定がありません','4番：正解番号が選択肢の範囲外です']);
     assert.equal(ui.controls.button.textContent,'新しくチェックする');
+    assert.equal(ui.controls['#report-download'].hidden,false);
     await ui.click();
     assert.equal(ui.posts.length,2);
     assert.notEqual(ui.posts[1].id,first.id);
@@ -130,6 +135,7 @@ test('404 stops polling until the user explicitly submits a new job',async()=>{
   assert.equal(ui.posts.length,1);
   assert.equal(ui.gets.length,1);
   assert.match(ui.controls['#status'].textContent,/期限切れ/);
+  assert.equal(ui.controls['#report-download'].hidden,true);
   assert.equal(ui.controls.button.textContent,'新しくチェックする');
   ui.reconnect();
   await ui.click();
@@ -137,6 +143,35 @@ test('404 stops polling until the user explicitly submits a new job',async()=>{
   assert.notEqual(ui.posts[1].key,ui.posts[0].key);
   assert.notEqual(ui.posts[1].id,ui.posts[0].id);
   assert.equal(ui.results.rows.length,3);
+});
+
+test('failed jobs have no downloadable report',async()=>{
+  const ui=setup('failed');
+  await ui.click();
+  assert.match(ui.controls['#status'].textContent,/失敗/);
+  assert.equal(ui.controls['#report-download'].hidden,true);
+  assert.equal(ui.controls['#report-link'].href,undefined);
+});
+
+test('invalid reports are never displayed or exported, and can be retrieved again',async()=>{
+  for(const report of [
+    {count:1,errors:[{item:1,code:'INVALID_ID'},{item:1,code:'synthetic-secret'}]},
+    {count:1,errors:[{item:'synthetic-secret',code:'INVALID_ID'}]},
+    {count:'synthetic-secret',errors:[]},
+    {count:1,errors:[{item:2,code:'INVALID_ID'}]},
+    {count:0,errors:[]}
+  ]){
+    const ui=setup(()=>report);
+    await ui.click();
+    assert.equal(ui.results.rows.length,0);
+    assert.equal(ui.controls['#report-download'].hidden,true);
+    assert.equal(ui.controls['#report-link'].href,undefined);
+    assert.equal(ui.controls.button.textContent,'結果の取得を再開');
+    ui.reconnect();
+    await ui.click();
+    assert.equal(ui.posts.length,1);
+    assert.equal(ui.controls['#report-download'].hidden,false);
+  }
 });
 
 test('a new file selection abandons the paused job',async()=>{
